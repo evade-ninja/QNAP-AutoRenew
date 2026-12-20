@@ -70,6 +70,8 @@ The legacy command `renew.sh /share/lego/lego /share/lego/.lego/certificates nas
 
 ## Recovery and notifications
 
+HTTP-01 token files must be readable by the web server, and the server must be able to traverse the directories that lead to them. Renewal lets lego publish its token files with mode `644` and repairs token files and directories owned by the renewal user that were created with the earlier restrictive permissions. If you use a symlink for either challenge directory, make sure the web server can traverse the symlink target. [lego HTTP-01 webroot setup](https://go-acme.github.io/lego/obtain/http01/)
+
 When a registration or renewal is already running, another invocation reports that the lock is held. The scripts release the lock on exit and can recover it when the recorded owner process has ended. If the lock persists after an interruption, confirm that registration, renewal, and any child processes have stopped before removing the lock directory reported in the job output.
 
 The store contains ACME account credentials and certificate private keys. Keep the archive private and outside the store itself. After successful registration or a successful lego run with valid certificate files, the scripts write a fresh archive and atomically replace the previous backup. On the first run after firmware wipes the active store, either script restores the archive before contacting the CA. A missing or empty store can be restored automatically. If the active store is partial, preserve it elsewhere and leave the configured location absent to restore a known-good archive. If the archive is damaged and the active store is intact, move the damaged archive aside to let the next run create a new one.

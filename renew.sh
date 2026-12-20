@@ -59,6 +59,39 @@ configure_renewal() {
   command -v openssl >/dev/null || fail 'OpenSSL is required to validate the certificate and key.'
 }
 
+repair_http_webroot() {
+  local well_known="${WEBROOT%/}/.well-known"
+  local challenge_dir="$well_known/acme-challenge"
+  local file token authorization
+  stage='HTTP-01 webroot permissions'
+
+  # Grant traversal to directories created under the previous umask. Leave symlink targets alone.
+  if [[ ! -d $well_known || -L $well_known || -L $challenge_dir ]]; then
+    return
+  fi
+  if [[ -O $well_known ]]; then
+    chmod a+x "$well_known"
+  fi
+  if [[ ! -d $challenge_dir ]]; then
+    return
+  fi
+  if [[ -O $challenge_dir ]]; then
+    chmod a+x "$challenge_dir"
+  fi
+
+  # Writing a reused token does not change its mode. Only repair ACME key authorizations.
+  for file in "$challenge_dir"/*; do
+    [[ -f $file && ! -L $file && -O $file ]] || continue
+    token=${file##*/}
+    [[ $token =~ ^[a-zA-Z0-9_-]{22,}$ ]] || continue
+    authorization=
+    IFS= read -r -n "$(( ${#token} + 45 ))" authorization <"$file" || :
+    if [[ $authorization == "$token."* && ${authorization#"$token."} =~ ^[a-zA-Z0-9_-]{43}$ ]]; then
+      chmod a+r "$file"
+    fi
+  done
+}
+
 resolve_target() {
   local link depth=0
   target=$(absolute_entry "$STUNNEL_PEM") || fail 'Could not resolve the QNAP PEM path.'
@@ -163,8 +196,13 @@ renew_options=(--domains "$DOMAIN" --cert.name "$DOMAIN" --http --http.webroot "
 if [[ $RENEW_DAYS != 0 ]]; then
   renew_options+=(--renew-days "$RENEW_DAYS")
 fi
+repair_http_webroot
 stage='ACME certificate issuance or renewal'
-if "$LEGO_BIN" run --path "$LEGO_STORE" "${lego_options[@]}" "${renew_options[@]}" --http-timeout 30 </dev/null; then
+if (
+  # lego creates HTTP-01 files with mode 644 and its private keys with mode 600.
+  umask 022
+  exec "$LEGO_BIN" run --path "$LEGO_STORE" "${lego_options[@]}" "${renew_options[@]}" --http-timeout 30 </dev/null
+); then
   validate_certificate
 else
   fail 'lego run failed. See the job output above for details.' "$?"
