@@ -149,7 +149,7 @@ lock_operation
 stage='QNAP PEM path validation'
 resolve_target
 prepare_store
-if (( fresh_store )); then
+if (( new_account )); then
   register_account
   backup_store
 fi

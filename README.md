@@ -44,6 +44,8 @@ Obtain and renew the HTTPS certificate on a QNAP NAS using lego v5 and HTTP-01. 
    /share/lego/renew.sh --config /share/lego/autorenew.conf
    ```
 
+   Registration can add an account to an existing lego store. To reuse an account, use its existing `ACME_URL` and `ACME_EMAIL`, or set `LEGO_ACCOUNT_ID` if it was registered with a custom ID. Run `/share/lego/lego accounts list --path /share/lego/.lego` to inspect existing lego v5 accounts, substituting your configured binary and store paths.
+
 4. Verify that the CA can reach the challenge path, the NAS HTTPS endpoint serves the new certificate, and the relay delivered the installation email if configured. Edit `/etc/config/crontab` and add a daily run. Keep job output available for diagnostics.
 
    ```cron

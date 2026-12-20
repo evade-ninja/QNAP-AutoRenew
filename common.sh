@@ -7,7 +7,7 @@ success_message=
 backup_tmp=
 restore_tmp=
 registration_tmp=
-fresh_store=0
+new_account=0
 lock_dir=
 lock_owner=
 
@@ -217,17 +217,39 @@ complete_file() {
   [[ -f $1 && ! -L $1 && -s $1 && -r $1 ]]
 }
 
-validate_store() {
-  local store=$1 account="$1/$account_dir" cert="$1/certificates/$DOMAIN"
+account_is_ready() {
+  local account="$1/$account_dir" directory entries
+  for directory in "$1/accounts" "${account%/*}" "$account"; do
+    [[ ! -L $directory && ( ! -e $directory || -d $directory ) ]] ||
+      fail "Expected a lego account directory at $directory."
+  done
   [[ ! -d $account/keys ]] ||
-    fail 'The store has v4 account keys. Back it up and run lego migrate before continuing.'
-  complete_file "$account/account.json" && complete_file "$account/$account_id.key" ||
-    fail 'The store is missing the configured account record or key. Check the CA and contact settings and recover the full store.'
+    fail "The store has v4 account keys at $account/keys. Back it up and run lego migrate before continuing."
+  if complete_file "$account/account.json" && complete_file "$account/$account_id.key"; then
+    return 0
+  fi
+  if [[ -d $account ]]; then
+    entries=$(find "$account" -mindepth 1 -maxdepth 1 -print) ||
+      fail "Could not inspect the lego account directory at $account."
+    [[ -z $entries ]] ||
+      fail "Incomplete ACME account at $account. Restore account.json and $account_id.key from the same backup."
+  fi
+  return 1
+}
+
+validate_cert_files() {
+  local cert="$1/certificates/$DOMAIN"
   if [[ -e $cert.crt || -L $cert.crt || -e $cert.key || -L $cert.key ||
     -e $cert.json || -L $cert.json || -e $cert.issuer.crt || -e $cert.pem ]]; then
     complete_file "$cert.crt" && complete_file "$cert.key" && complete_file "$cert.json" ||
       fail 'The store has an incomplete certificate. Recover the full store before continuing.'
   fi
+}
+
+validate_store() {
+  account_is_ready "$1" ||
+    fail "No ACME account found at $1/$account_dir. Check LEGO_STORE, ACME_URL, and ACME_EMAIL or LEGO_ACCOUNT_ID."
+  validate_cert_files "$1"
 }
 
 restore_store() {
@@ -264,7 +286,7 @@ restore_store() {
 }
 
 prepare_store() {
-  local first_entry=
+  local first_entry= backup_entries entry old_keys
   stage='storage validation'
   if [[ -n ${BACKUP_FILE:-} && ( -e $BACKUP_FILE || -L $BACKUP_FILE ) ]]; then
     private_file "$BACKUP_FILE" || fail 'The backup must be an owned, private regular file (mode 600).'
@@ -274,39 +296,60 @@ prepare_store() {
     first_entry=$(find "$LEGO_STORE" -mindepth 1 -maxdepth 1 -print)
   fi
   if [[ -n $first_entry ]]; then
-    validate_store "$LEGO_STORE"
+    validate_cert_files "$LEGO_STORE"
+    backup_entries=
     if [[ -n ${BACKUP_FILE:-} && -f $BACKUP_FILE ]]; then
-      tar -tzf "$BACKUP_FILE" >/dev/null || fail 'The existing backup archive could not be read. Move it aside before creating a new backup.'
+      backup_entries=$(tar -tzf "$BACKUP_FILE") ||
+        fail 'The existing backup archive could not be read. Move it aside before creating a new backup.'
+    fi
+    if ! account_is_ready "$LEGO_STORE"; then
+      [[ $operation == register ]] ||
+        fail "No ACME account found at $LEGO_STORE/$account_dir. Check the configured CA and account, or run register.sh for initial setup."
+      for old_keys in "$LEGO_STORE"/accounts/*/*/keys; do
+        [[ ! -d $old_keys ]] ||
+          fail "The store has v4 account keys at $old_keys. Back it up and run lego migrate before registering."
+      done
+      while IFS= read -r entry; do
+        case $entry in
+          ./accounts/*/account.json|./accounts/*/*.key)
+            complete_file "$LEGO_STORE/${entry#./}" ||
+              fail "The backup contains ACME account files missing from $LEGO_STORE. Preserve the current store elsewhere, then rerun registration with the backed-up account settings to restore it."
+            ;;
+        esac
+      done <<<"$backup_entries"
+      new_account=1
     fi
   elif [[ -n ${BACKUP_FILE:-} && -f $BACKUP_FILE ]]; then
     restore_store
   elif [[ $operation == register || $legacy == 1 ]]; then
-    fresh_store=1
+    new_account=1
   else
     fail 'No lego account state was found. Run register.sh for initial setup or check the backup location.'
   fi
 }
 
 register_account() {
-  local path=$LEGO_STORE
+  local path=$LEGO_STORE destination="$LEGO_STORE/$account_dir"
   stage='ACME account registration'
-  if (( fresh_store )); then
+  if (( new_account )); then
     # A failed first registration can leave account files that lego tries to recover on retry.
     mkdir -p -- "${LEGO_STORE%/*}/"
     registration_tmp=$(mktemp -d "${LEGO_STORE%/*}/.lego-register.XXXXXX")
     path=$registration_tmp
+    printf '%s: registering the configured ACME account at %s.\n' "$operation" "$destination"
   fi
   if "$LEGO_BIN" accounts register --path "$path" "${lego_options[@]}" --http-timeout 30 </dev/null; then
     validate_store "$path"
   else
     fail 'lego accounts register failed. See the job output above for details.' "$?"
   fi
-  if (( fresh_store )); then
-    if [[ -d $LEGO_STORE ]]; then
-      rmdir -- "$LEGO_STORE"
+  if (( new_account )); then
+    # Publish just the new account so other accounts and certificates stay in place.
+    mkdir -p -- "${destination%/*}"
+    if [[ -d $destination ]]; then
+      rmdir -- "$destination"
     fi
-    mv -- "$registration_tmp" "$LEGO_STORE"
-    registration_tmp=
+    mv -- "$registration_tmp/$account_dir" "$destination"
   fi
 }
 
